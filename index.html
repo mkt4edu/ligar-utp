@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Ligações do dia</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; font-size: 1.25rem; line-height: 1.6; margin: 0; background: #fff; color: #111; }
+  main { max-width: 46rem; margin: 0 auto; padding: 1.5rem; }
+  h1 { font-size: 1.8rem; margin: 0 0 1rem; }
+  h2 { font-size: 1.5rem; margin: 1.5rem 0 .5rem; }
+  p { margin: .4rem 0; }
+  button, a.botao { font: inherit; display: inline-block; margin: .5rem .5rem .5rem 0; padding: .7rem 1.2rem; border: 2px solid #111; border-radius: .4rem; background: #fff; color: #111; text-decoration: none; cursor: pointer; }
+  button.principal, a.botao.principal { background: #0b3d91; border-color: #0b3d91; color: #fff; }
+  button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex="-1"]:focus { outline: 4px solid #e8a000; outline-offset: 3px; }
+  fieldset { border: 2px solid #111; border-radius: .4rem; margin: 1rem 0; padding: .5rem 1rem 1rem; }
+  legend { font-weight: 700; padding: 0 .3rem; }
+  label { display: block; margin: .4rem 0; }
+  input[type=radio] { width: 1.3rem; height: 1.3rem; vertical-align: middle; margin-right: .5rem; }
+  textarea { font: inherit; width: 100%; box-sizing: border-box; min-height: 8rem; border: 2px solid #111; border-radius: .4rem; padding: .5rem; }
+  .aviso { border-left: 6px solid #b00020; padding: .5rem 1rem; background: #fff4f4; }
+  .info { color: #333; }
+  [hidden] { display: none !important; }
+  .so-leitor { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titulo" tabindex="-1">Ligações do dia</h1>
+
+  <!-- Avisos lidos pelo leitor de tela sem mudar o foco -->
+  <div id="anuncio" role="status" aria-live="polite" aria-atomic="true" class="so-leitor"></div>
+  <div id="erro" role="alert" class="aviso" hidden></div>
+
+  <p id="carregando" role="status">Carregando as tarefas do dia.</p>
+
+  <!-- Tela 1: a tarefa da vez -->
+  <section id="tela-tarefa" hidden aria-labelledby="t-nome">
+    <p id="t-confirma" tabindex="-1" hidden></p>
+    <h2 id="t-nome" tabindex="-1"></h2>
+    <p id="t-posicao" class="info"></p>
+    <div id="t-linhas"></div>
+    <p id="t-sem-contato" class="aviso" hidden>Esta tarefa não tem contato no HubSpot. Pule para a próxima e avise a supervisão.</p>
+    <a id="t-ligar" class="botao principal" target="_blank" rel="noopener">Ligar pelo HubSpot (abre em nova aba)</a>
+    <button type="button" id="t-ja-liguei">Já liguei, registrar resultado</button>
+    <button type="button" id="t-pular">Pular para a próxima tarefa</button>
+    <button type="button" id="t-atualizar">Atualizar a lista</button>
+  </section>
+
+  <!-- Tela 2: esperando a ligação aparecer no HubSpot -->
+  <section id="tela-espera" hidden aria-labelledby="e-titulo">
+    <h2 id="e-titulo" tabindex="-1"></h2>
+    <p id="e-texto"></p>
+    <button type="button" id="e-procurar" class="principal">Procurar a ligação de novo</button>
+    <button type="button" id="e-voltar">Voltar para a tarefa</button>
+  </section>
+
+  <!-- Tela 3: registrar resultado e resumo -->
+  <section id="tela-registro" hidden aria-labelledby="r-titulo">
+    <h2 id="r-titulo" tabindex="-1"></h2>
+    <form id="r-form" novalidate>
+      <fieldset id="r-resultados">
+        <legend>Resultado da ligação</legend>
+      </fieldset>
+      <label for="r-resumo">Resumo da ligação (obrigatório)</label>
+      <textarea id="r-resumo" required aria-describedby="r-dica"></textarea>
+      <p id="r-dica" class="info">Escreva o que o candidato disse e o próximo passo combinado.</p>
+      <button type="submit" class="principal" data-concluir="sim">Salvar e concluir a tarefa</button>
+      <button type="submit" data-concluir="nao">Salvar e deixar a tarefa aberta</button>
+      <button type="button" id="r-voltar">Voltar sem salvar</button>
+    </form>
+  </section>
+
+  <!-- Tela 4: sem tarefas ou sem acesso -->
+  <section id="tela-fim" hidden aria-labelledby="f-titulo">
+    <h2 id="f-titulo" tabindex="-1"></h2>
+    <p id="f-texto"></p>
+    <button type="button" id="f-atualizar">Atualizar a lista</button>
+  </section>
+</main>
+
+<script>
+(() => {
+  const API = "https://rhrajabugxidqvfptqce.supabase.co/functions/v1/ligar";
+  const $ = (id) => document.getElementById(id);
+
+  // Chave pessoal: vem no link (#chave=...) uma vez e fica guardada neste navegador.
+  const m = location.hash.match(/chave=([A-Za-z0-9_-]{20,})/);
+  if (m) { localStorage.setItem("ligar_chave", m[1]); history.replaceState(null, "", location.pathname); }
+  const chave = localStorage.getItem("ligar_chave") || "";
+
+  let tarefas = [], atual = 0, resultados = [], esperando = null, ligacao = null, timer = null;
+
+  async function api(rota, corpo) {
+    const r = await fetch(`${API}/${rota}`, { method: "POST", headers: { "Content-Type": "application/json", "x-operadora-chave": chave }, body: JSON.stringify(corpo || {}) });
+    let b = {}; try { b = await r.json(); } catch {}
+    if (!r.ok || b.erro) throw new Error(b.erro || `Erro ${r.status}`);
+    return b;
+  }
+  function anunciar(t) { const a = $("anuncio"); a.textContent = ""; setTimeout(() => { a.textContent = t; }, 50); }
+  function mostrarErro(t) { const e = $("erro"); e.textContent = t; e.hidden = !t; }
+  function tela(id, foco) {
+    $("carregando").hidden = true;
+    for (const s of ["tela-tarefa", "tela-espera", "tela-registro", "tela-fim"]) $(s).hidden = s !== id;
+    if (foco) setTimeout(() => $(foco).focus(), 30);
+  }
+  function nomeDa(t) {
+    if (t.contato) return t.contato.nome;
+    const p = t.titulo.split("·").map((x) => x.trim());
+    return p.length >= 3 ? p[1] : "Contato não encontrado";
+  }
+  function etapaDa(t) {
+    const l = t.linhas.find((x) => /^Etapa:/i.test(x));
+    if (l) return l.replace(/^Etapa:\s*/i, "").replace(/\.$/, "");
+    const p = t.titulo.split("·").map((x) => x.trim());
+    return p.length >= 3 ? p[2].replace(/\[Roteador\]/, "").split(":")[0].trim() : "";
+  }
+
+  async function carregar(foco = true) {
+    mostrarErro("");
+    if (!chave) { $("f-titulo").textContent = "Sem acesso"; $("f-texto").textContent = "Abra esta página pelo seu link pessoal. Se não tiver, peça à supervisão."; tela("tela-fim", "f-titulo"); return; }
+    try {
+      const [t, r] = await Promise.all([api("tarefas"), resultados.length ? null : api("resultados")]);
+      if (r) resultados = r.resultados;
+      tarefas = t.tarefas;
+      atual = 0;
+      $("titulo").textContent = `Ligações do dia, ${t.operadora}`;
+      document.title = `Ligações do dia, ${t.operadora}`;
+      mostrarTarefa(foco);
+    } catch (e) { mostrarErro(`Não consegui carregar as tarefas. ${e.message}`); $("f-titulo").textContent = "Erro ao carregar"; $("f-texto").textContent = "Aperte Atualizar a lista. Se continuar, avise a supervisão."; tela("tela-fim", "erro"); }
+  }
+
+  function mostrarTarefa(foco = true, confirmacao = "") {
+    $("t-confirma").textContent = confirmacao; $("t-confirma").hidden = !confirmacao;
+    if (!tarefas.length) { if (confirmacao) $("f-texto").textContent = confirmacao + " Quando o roteador mandar tarefa nova, aperte Atualizar a lista."; $("f-titulo").textContent = "Nenhuma tarefa aberta para hoje"; if (!confirmacao) $("f-texto").textContent = "Quando o roteador mandar tarefa nova, aperte Atualizar a lista."; tela("tela-fim", foco ? "f-titulo" : null); return; }
+    if (atual >= tarefas.length) atual = 0;
+    const t = tarefas[atual];
+    const etapa = etapaDa(t);
+    $("t-nome").textContent = etapa ? `${nomeDa(t)}, ${etapa}` : nomeDa(t);
+    $("t-posicao").textContent = `Tarefa ${atual + 1} de ${tarefas.length}.`;
+    const box = $("t-linhas"); box.textContent = "";
+    const linhas = t.linhas.length ? t.linhas.filter((x) => !/^(Etapa:|Quando falar ou tentar)/i.test(x)) : [t.titulo];
+    for (const l of linhas) { const p = document.createElement("p"); p.textContent = l; box.appendChild(p); }
+    const temLink = Boolean(t.link_hubspot);
+    $("t-ligar").hidden = !temLink; $("t-ja-liguei").hidden = !temLink; $("t-sem-contato").hidden = temLink;
+    if (temLink) $("t-ligar").href = t.link_hubspot;
+    $("t-pular").hidden = tarefas.length < 2;
+    tela("tela-tarefa", foco ? (confirmacao ? "t-confirma" : "t-nome") : null);
+  }
+
+  // Ligar: abre o contato no HubSpot e passa a esperar a ligação aparecer.
+  $("t-ligar").addEventListener("click", () => {
+    esperando = { tarefa: tarefas[atual], desde: Date.now() - 60_000 };
+    $("e-titulo").textContent = `Ligando para ${nomeDa(esperando.tarefa)}`;
+    $("e-texto").textContent = "O contato abriu no HubSpot, em outra aba. Ligue por lá. Quando desligar ou a ligação cair, volte para esta aba. Eu encontro a ligação sozinha.";
+    tela("tela-espera", null);
+    iniciarBusca();
+  });
+  $("t-ja-liguei").addEventListener("click", () => {
+    esperando = { tarefa: tarefas[atual], desde: Date.now() - 4 * 3600_000 };
+    $("e-titulo").textContent = `Procurando a ligação com ${nomeDa(esperando.tarefa)}`;
+    $("e-texto").textContent = "Procurando a última ligação das últimas 4 horas.";
+    tela("tela-espera", "e-titulo");
+    procurar(true);
+  });
+  $("t-pular").addEventListener("click", () => { atual = (atual + 1) % tarefas.length; mostrarTarefa(); });
+  function recarregar() { anunciar("Atualizando a lista."); carregar(); }
+  $("t-atualizar").addEventListener("click", recarregar);
+  $("f-atualizar").addEventListener("click", recarregar);
+  $("e-voltar").addEventListener("click", () => { pararBusca(); mostrarTarefa(); });
+  $("e-procurar").addEventListener("click", () => procurar(true));
+  $("r-voltar").addEventListener("click", () => { mostrarTarefa(); });
+
+  function iniciarBusca() { pararBusca(); timer = setInterval(() => procurar(false), 5000); }
+  function pararBusca() { if (timer) clearInterval(timer); timer = null; }
+
+  async function procurar(falar) {
+    if (!esperando) return;
+    try {
+      const r = await api("ligacao", { tarefa: esperando.tarefa.id, desde: esperando.desde });
+      const l = r.ligacao;
+      if (!l) { if (falar) anunciar("Ainda não encontrei a ligação no HubSpot. Se você já ligou, espere alguns segundos e procure de novo."); return; }
+      if (!l.terminou) { if (falar) anunciar(`A ligação ${l.status_texto}. Quando terminar, volte para esta aba.`); return; }
+      pararBusca();
+      ligacao = l;
+      abrirRegistro();
+    } catch (e) { if (falar) mostrarErro(`Não consegui procurar a ligação. ${e.message}`); }
+  }
+
+  // Voltou para esta aba: procura na hora e avisa.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && esperando && !$("tela-espera").hidden) procurar(true); });
+
+  function abrirRegistro() {
+    const t = esperando.tarefa;
+    const dur = ligacao.segundos ? `, ${ligacao.segundos} segundos` : "";
+    $("r-titulo").textContent = `Ligação com ${nomeDa(t)} ${ligacao.status_texto}${dur}. Registre o resultado.`;
+    const fs = $("r-resultados");
+    fs.querySelectorAll("label").forEach((x) => x.remove());
+    const sugerido = ligacao.resultado || ({ NO_ANSWER: "Não atendeu", BUSY: "Ocupado" }[ligacao.status] ? resultados.find((r) => r.nome === ({ NO_ANSWER: "Não atendeu", BUSY: "Ocupado" }[ligacao.status]))?.id : null);
+    resultados.forEach((r, i) => {
+      const lab = document.createElement("label");
+      const inp = document.createElement("input");
+      inp.type = "radio"; inp.name = "resultado"; inp.value = r.id; inp.id = `res-${i}`;
+      if (r.id === sugerido) inp.checked = true;
+      lab.appendChild(inp); lab.appendChild(document.createTextNode(r.nome));
+      fs.appendChild(lab);
+    });
+    $("r-resumo").value = "";
+    mostrarErro("");
+    tela("tela-registro", "r-titulo");
+  }
+
+  let concluir = true;
+  document.querySelectorAll("#r-form button[type=submit]").forEach((b) => b.addEventListener("click", () => { concluir = b.dataset.concluir === "sim"; }));
+  $("r-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const sel = document.querySelector("input[name=resultado]:checked");
+    const resumo = $("r-resumo").value.trim();
+    if (!sel) { mostrarErro("Escolha o resultado da ligação."); document.querySelector("input[name=resultado]").focus(); return; }
+    if (resumo.length < 3) { mostrarErro("Escreva o resumo da ligação."); $("r-resumo").focus(); return; }
+    mostrarErro("");
+    anunciar("Salvando.");
+    try {
+      const r = await api("salvar", { tarefa: esperando.tarefa.id, ligacao: ligacao.id, resultado: sel.value, resumo, concluir });
+      const nome = nomeDa(esperando.tarefa);
+      if (r.tarefa_concluida) { tarefas.splice(atual, 1); }
+      else { atual = (atual + 1) % Math.max(tarefas.length, 1); }
+      esperando = null; ligacao = null;
+      const prox = tarefas.length ? ` Próxima: ${nomeDa(tarefas[atual % tarefas.length])}.` : "";
+      mostrarTarefa(true, (r.tarefa_concluida ? `Salvo no HubSpot. Tarefa de ${nome} concluída.` : `Salvo no HubSpot. Tarefa de ${nome} continua aberta.`) + prox);
+    } catch (e) { mostrarErro(`Não salvou. ${e.message} Nada foi perdido: aperte Salvar de novo.`); }
+  });
+
+  carregar();
+})();
+</script>
+</body>
+</html>
